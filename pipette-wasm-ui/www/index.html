@@ -8,78 +8,90 @@
   </head>
   <body>
     <main class="layout">
-      <section class="panel control-panel">
-        <h1>Pipetting Robot Simulator</h1>
-        <p class="sub">
-          Rust + WASM UI for transferring liquid between wells with per-well state.
-        </p>
-
-        <label for="source">Source Well</label>
-        <select id="source"></select>
-
-        <label for="target">Target Well</label>
-        <select id="target"></select>
-
-        <label for="volume">Transfer Volume (uL)</label>
-        <input id="volume" type="range" min="5" max="120" step="5" value="20" />
-        <output id="volume-value">20 uL</output>
-
-        <label for="speed">Playback Speed</label>
-        <select id="speed">
-          <option value="1">1x (Real-time)</option>
-          <option value="2">2x (Accelerated)</option>
-        </select>
-
-        <div class="row">
-          <button id="transfer-btn">Run Transfer</button>
-          <button id="reset-btn" class="secondary">Reset</button>
+      <section class="panel left-cluster" id="left-cluster">
+        <div class="control-head">
+          <h1>Pipetting Robot Simulator</h1>
+          <button
+            id="toggle-left-cluster-btn"
+            class="secondary small collapse-toggle"
+            type="button"
+            aria-controls="left-cluster-body"
+            aria-expanded="true"
+          >
+            Collapse
+          </button>
         </div>
 
-        <div class="row">
-          <button id="agent-btn" class="agent">🤖 Run Agent</button>
-        </div>
+        <div id="left-cluster-body" class="left-cluster-body">
+          <section class="control-panel" id="control-panel">
+            <p class="sub">
+              Rust + WASM UI for transferring liquid between wells with per-well state.
+            </p>
 
-        <div class="row">
-          <button id="protocol-btn" class="protocol">🧬 Run Protocol Agent</button>
-        </div>
+            <label for="source">Source Well</label>
+            <select id="source"></select>
 
-        <div class="row">
-          <button id="research-protocol-btn" class="research">Research Real Protocol</button>
-        </div>
+            <label for="target">Target Well</label>
+            <select id="target"></select>
 
-        <div id="status" class="status"></div>
+            <label for="volume">Transfer Volume (uL)</label>
+            <input id="volume" type="range" min="5" max="120" step="5" value="20" />
+            <output id="volume-value">20 uL</output>
+
+            <label for="speed">Playback Speed</label>
+            <select id="speed">
+              <option value="1">1x (Real-time)</option>
+              <option value="2">2x (Accelerated)</option>
+            </select>
+
+            <div class="row">
+              <button id="transfer-btn">Run Transfer</button>
+              <button id="reset-btn" class="secondary">Reset</button>
+            </div>
+
+            <div class="row">
+              <button id="agent-btn" class="agent">🤖 Run Agent</button>
+            </div>
+
+            <div class="row">
+              <button id="protocol-btn" class="protocol">🧬 Run Protocol Agent</button>
+            </div>
+
+            <div class="row">
+              <button id="research-protocol-btn" class="research">Research Real Protocol</button>
+            </div>
+
+            <div id="status" class="status"></div>
+          </section>
+
+          <section class="runs-panel" id="runs-panel">
+            <div id="runs-app"></div>
+          </section>
+        </div>
       </section>
 
-      <section class="panel plate-panel">
-        <h2>Plate View</h2>
-        <div id="plate" class="plate-grid"></div>
-      </section>
-
-      <section class="panel runs-panel">
-        <div class="section-head">
-          <h2>Run History</h2>
-          <div class="runs-actions">
-            <button id="replay-run-btn" class="secondary small" disabled>Replay</button>
-            <button id="refresh-runs-btn" class="secondary small">Refresh</button>
-          </div>
-        </div>
-        <div id="runs-list" class="runs-list"></div>
-        <pre id="run-detail" class="run-detail"></pre>
-      </section>
-
-      <section class="panel viz-panel">
-        <h2>Experiment Views</h2>
-        <p class="sub">Live transfer animation in top-down and isometric 3D-style views.</p>
-
-        <div class="viz-grid">
-          <article class="viz-card">
-            <h3>Top-Down</h3>
-            <canvas id="topdown-canvas" width="640" height="360"></canvas>
+      <section class="panel workspace-panel">
+        <div class="workspace-grid">
+          <article>
+            <h2>Plate View</h2>
+            <div id="plate" class="plate-grid"></div>
           </article>
 
-          <article class="viz-card">
-            <h3>Isometric</h3>
-            <canvas id="isometric-canvas" width="640" height="380"></canvas>
+          <article>
+            <h2>Experiment Views</h2>
+            <p class="sub">Live transfer animation in top-down and isometric 3D-style views.</p>
+
+            <div class="viz-grid">
+              <article class="viz-card">
+                <h3>Top-Down</h3>
+                <canvas id="topdown-canvas" width="640" height="360"></canvas>
+              </article>
+
+              <article class="viz-card">
+                <h3>Isometric</h3>
+                <canvas id="isometric-canvas" width="640" height="380"></canvas>
+              </article>
+            </div>
           </article>
         </div>
       </section>

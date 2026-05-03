@@ -14,10 +14,10 @@ const isometricCanvas = document.getElementById("isometric-canvas");
 const agentBtn = document.getElementById("agent-btn");
 const protocolBtn = document.getElementById("protocol-btn");
 const researchProtocolBtn = document.getElementById("research-protocol-btn");
-const refreshRunsBtn = document.getElementById("refresh-runs-btn");
-const replayRunBtn = document.getElementById("replay-run-btn");
-const runsListEl = document.getElementById("runs-list");
-const runDetailEl = document.getElementById("run-detail");
+const layoutEl = document.querySelector(".layout");
+const leftClusterEl = document.getElementById("left-cluster");
+const toggleLeftClusterBtn = document.getElementById("toggle-left-cluster-btn");
+const runsAppMountEl = document.getElementById("runs-app");
 
 const topCtx = topdownCanvas.getContext("2d");
 const isoCtx = isometricCanvas.getContext("2d");
@@ -27,8 +27,297 @@ let sim;
 let animating = false;
 let lastAnimation = null;
 let selectedRunId = null;
+let activeRunView = "runs";
+let runsVm = null;
+let runsRefreshTimer = null;
+let selectedRunRefreshTimer = null;
 // Keyed by well_id (e.g. "A2"), holds WellOutcome from prediction agent
 let _activePredictions = {};
+
+function scheduleRunsRefresh(delayMs = 120) {
+  if (runsRefreshTimer) clearTimeout(runsRefreshTimer);
+  runsRefreshTimer = setTimeout(() => {
+    refreshRuns();
+    runsRefreshTimer = null;
+  }, delayMs);
+}
+
+function scheduleSelectedRunRefresh(runId, delayMs = 180) {
+  if (!runId || selectedRunId !== runId) return;
+  if (selectedRunRefreshTimer) clearTimeout(selectedRunRefreshTimer);
+  selectedRunRefreshTimer = setTimeout(() => {
+    showRunDetail(runId);
+    selectedRunRefreshTimer = null;
+  }, delayMs);
+}
+
+function setLeftClusterCollapsed(collapsed) {
+  if (!layoutEl || !leftClusterEl || !toggleLeftClusterBtn) return;
+  leftClusterEl.classList.toggle("collapsed", collapsed);
+  layoutEl.classList.toggle("left-cluster-collapsed", collapsed);
+  toggleLeftClusterBtn.textContent = collapsed ? "Expand" : "Collapse";
+  toggleLeftClusterBtn.setAttribute("aria-expanded", String(!collapsed));
+  try {
+    window.localStorage.setItem("left-cluster-collapsed", collapsed ? "1" : "0");
+  } catch {}
+}
+
+function setRunDetailVisible(visible) {
+  if (runsVm) runsVm.setDetailVisible?.(visible);
+}
+
+function refreshRuns() {
+  return runsVm?.refreshRuns?.();
+}
+
+function setActiveRunView(view) {
+  activeRunView = view === "protocols" ? "protocols" : "runs";
+  if (runsVm) runsVm.setActiveRunView?.(activeRunView);
+}
+
+function showRunDetail(runId) {
+  selectedRunId = runId;
+  return runsVm?.showRunDetail?.(runId);
+}
+
+function createRunsPanelApp() {
+  const protocolKinds = new Set(["protocol", "researched_protocol"]);
+  const state = {
+    activeRunView: activeRunView,
+    runs: [],
+    selectedRunId: null,
+    detailVisible: false,
+    detailLoading: false,
+    detailText: "",
+    detailError: "",
+  };
+
+  let mountEl = null;
+
+  function visibleRuns() {
+    return state.activeRunView === "protocols"
+      ? state.runs.filter(run => protocolKinds.has(run.kind))
+      : state.runs.filter(run => !protocolKinds.has(run.kind));
+  }
+
+  function emptyMessage() {
+    return state.activeRunView === "protocols"
+      ? "No protocol runs yet."
+      : "No runs recorded yet.";
+  }
+
+  function render() {
+    if (!mountEl) return;
+
+    mountEl.replaceChildren();
+
+    const shell = document.createElement("div");
+    shell.className = "runs-shell";
+
+    const sectionHead = document.createElement("div");
+    sectionHead.className = "section-head";
+
+    const title = document.createElement("h2");
+    title.textContent = "Run History";
+
+    const actions = document.createElement("div");
+    actions.className = "runs-actions";
+
+    const replayBtn = document.createElement("button");
+    replayBtn.id = "replay-run-btn";
+    replayBtn.className = "secondary small";
+    replayBtn.type = "button";
+    replayBtn.disabled = !state.selectedRunId || state.detailLoading;
+    replayBtn.textContent = "Replay";
+    replayBtn.addEventListener("click", () => replaySelectedRun());
+
+    const refreshBtn = document.createElement("button");
+    refreshBtn.id = "refresh-runs-btn";
+    refreshBtn.className = "secondary small";
+    refreshBtn.type = "button";
+    refreshBtn.textContent = "Refresh";
+    refreshBtn.addEventListener("click", () => refreshRuns());
+
+    actions.append(replayBtn, refreshBtn);
+    sectionHead.append(title, actions);
+
+    const tabs = document.createElement("div");
+    tabs.className = "runs-tabs";
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", "Run views");
+
+    const runsTab = document.createElement("button");
+    runsTab.className = `tab-btn${state.activeRunView === "runs" ? " active" : ""}`;
+    runsTab.type = "button";
+    runsTab.setAttribute("role", "tab");
+    runsTab.setAttribute("aria-selected", String(state.activeRunView === "runs"));
+    runsTab.textContent = "Runs";
+    runsTab.addEventListener("click", () => selectTab("runs"));
+
+    const protocolsTab = document.createElement("button");
+    protocolsTab.className = `tab-btn${state.activeRunView === "protocols" ? " active" : ""}`;
+    protocolsTab.type = "button";
+    protocolsTab.setAttribute("role", "tab");
+    protocolsTab.setAttribute("aria-selected", String(state.activeRunView === "protocols"));
+    protocolsTab.textContent = "Protocols";
+    protocolsTab.addEventListener("click", () => selectTab("protocols"));
+
+    tabs.append(runsTab, protocolsTab);
+
+    const list = document.createElement("div");
+    list.className = "runs-list";
+
+    const runs = visibleRuns();
+    if (runs.length) {
+      for (const run of runs) {
+        const runBtn = document.createElement("button");
+        runBtn.className = `run-item${run.id === state.selectedRunId ? " selected" : ""}`;
+        runBtn.dataset.status = run.status;
+        runBtn.dataset.runId = run.id;
+        runBtn.type = "button";
+        runBtn.addEventListener("click", () => showRunDetail(run.id));
+
+        const titleLine = document.createElement("strong");
+        titleLine.textContent = `${run.kind} · ${run.status}`;
+
+        const metaLine = document.createElement("span");
+        metaLine.textContent = `${formatRunTime(run.created_at)} · ${run.model}`;
+
+        const summaryLine = document.createElement("span");
+        summaryLine.className = "run-summary";
+        summaryLine.textContent = run.summary || run.id;
+
+        runBtn.append(titleLine, metaLine, summaryLine);
+        list.append(runBtn);
+      }
+    } else {
+      const empty = document.createElement("div");
+      empty.className = "meta";
+      empty.textContent = emptyMessage();
+      list.append(empty);
+    }
+
+    const detail = document.createElement("pre");
+    if (state.detailVisible) {
+      detail.className = "run-detail has-content";
+      detail.textContent = state.detailLoading ? "Loading run..." : (state.detailError || state.detailText);
+    } else {
+      detail.className = "run-detail";
+    }
+
+    shell.append(sectionHead, tabs, list, detail);
+    mountEl.append(shell);
+  }
+
+  function selectTab(view) {
+    state.activeRunView = view === "protocols" ? "protocols" : "runs";
+    activeRunView = state.activeRunView;
+    render();
+    refreshRuns();
+  }
+
+  async function refreshRuns() {
+    try {
+      const resp = await fetch(`${API_BASE}/runs?limit=12`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      state.runs = data.runs || [];
+      if (!state.runs.some(run => run.id === state.selectedRunId)) {
+        state.detailVisible = false;
+        state.detailText = "";
+        state.detailError = "";
+        state.selectedRunId = null;
+        selectedRunId = null;
+      }
+      render();
+    } catch (err) {
+      state.runs = [];
+      state.detailError = `Could not load runs: ${err.message}`;
+      render();
+    }
+  }
+
+  async function showRunDetail(runId) {
+    state.selectedRunId = runId;
+    selectedRunId = runId;
+    state.detailVisible = true;
+    state.detailLoading = true;
+    state.detailError = "";
+    render();
+    try {
+      const [runResp, traceResp] = await Promise.all([
+        fetch(`${API_BASE}/runs/${runId}`),
+        fetch(`${API_BASE}/runs/${runId}/trace`),
+      ]);
+      if (!runResp.ok) throw new Error(`Run HTTP ${runResp.status}`);
+      if (!traceResp.ok) throw new Error(`Trace HTTP ${traceResp.status}`);
+      const run = await runResp.json();
+      const trace = await traceResp.json();
+      const spans = (trace.spans || []).map(span => ({
+        name: span.name,
+        type: span.attributes?.["ag2.span.type"] || span.attributes?.["gen_ai.operation.name"] || span.kind,
+        duration_ms: span.duration_ms,
+        status: span.status,
+      }));
+      state.detailText = JSON.stringify({
+        id: run.id,
+        kind: run.kind,
+        status: run.status,
+        trace_id: run.trace_id,
+        request: run.request,
+        events: run.events,
+        result: run.result,
+        error: run.error,
+        spans,
+      }, null, 2);
+    } catch (err) {
+      state.detailError = `Could not load run: ${err.message}`;
+      state.detailText = "";
+    } finally {
+      state.detailLoading = false;
+      render();
+    }
+  }
+
+  function setDetailVisible(visible) {
+    state.detailVisible = Boolean(visible);
+    render();
+  }
+
+  function setActiveRunView(nextView) {
+    state.activeRunView = nextView === "protocols" ? "protocols" : "runs";
+    activeRunView = state.activeRunView;
+    render();
+  }
+
+  function mount(el) {
+    mountEl = el;
+    render();
+    return api;
+  }
+
+  const api = {
+    mount,
+    refreshRuns,
+    showRunDetail,
+    setDetailVisible,
+    setActiveRunView,
+    get activeRunView() {
+      return state.activeRunView;
+    },
+    set activeRunView(view) {
+      setActiveRunView(view);
+    },
+    get detailVisible() {
+      return state.detailVisible;
+    },
+    set detailVisible(visible) {
+      setDetailVisible(visible);
+    },
+  };
+
+  return api;
+}
 
 // ── Agent WebSocket ───────────────────────────────────────────────────────
 // Connects to the FastAPI backend at ws://localhost:8001/ws.
@@ -49,9 +338,20 @@ function connectAgentWS() {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
 
+    if (msg.run_id) {
+      scheduleRunsRefresh();
+      scheduleSelectedRunRefresh(msg.run_id);
+    }
+
+    if (msg.type === "run_updated" && msg.run) {
+      const run = msg.run;
+      if (selectedRunId === run.id) {
+        scheduleSelectedRunRefresh(run.id, 0);
+      }
+    }
+
     if (msg.type === "run_started") {
       statusEl.textContent = `${msg.kind} run started: ${msg.run_id}`;
-      refreshRuns();
     } else if (msg.type === "plate_config") {
       const wells = msg.wells.map(well => ({
         id: well.id,
@@ -107,7 +407,6 @@ function connectAgentWS() {
       if (agentBtn) { agentBtn.disabled = false; agentBtn.textContent = "🤖 Run Agent"; }
       if (protocolBtn) { protocolBtn.disabled = false; protocolBtn.textContent = "🧬 Run Protocol Agent"; }
       if (researchProtocolBtn) { researchProtocolBtn.disabled = false; researchProtocolBtn.textContent = "Research Real Protocol"; }
-      refreshRuns();
     } else if (msg.type === "reset") {
       _activePredictions = {};
       _wsCommandQueue = _wsCommandQueue.then(() => {
@@ -123,13 +422,11 @@ function connectAgentWS() {
       statusEl.textContent = `Agent finished. ${msg.report?.slice(0, 120) ?? ""}…`;
       if (agentBtn) { agentBtn.disabled = false; agentBtn.textContent = "🤖 Run Agent"; }
       if (researchProtocolBtn) { researchProtocolBtn.disabled = false; researchProtocolBtn.textContent = "Research Real Protocol"; }
-      refreshRuns();
     } else if (msg.type === "agent_error") {
       statusEl.textContent = `Agent error: ${msg.error}`;
       if (agentBtn) { agentBtn.disabled = false; agentBtn.textContent = "🤖 Run Agent"; }
       if (protocolBtn) { protocolBtn.disabled = false; protocolBtn.textContent = "🧬 Run Protocol Agent"; }
       if (researchProtocolBtn) { researchProtocolBtn.disabled = false; researchProtocolBtn.textContent = "Research Real Protocol"; }
-      refreshRuns();
     }
   });
 
@@ -883,83 +1180,6 @@ function formatRunTime(value) {
   return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-async function refreshRuns() {
-  if (!runsListEl) return;
-  try {
-    const resp = await fetch(`${API_BASE}/runs?limit=12`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const data = await resp.json();
-    renderRuns(data.runs || []);
-  } catch (err) {
-    runsListEl.innerHTML = `<div class="meta">Could not load runs: ${err.message}</div>`;
-  }
-}
-
-function renderRuns(runs) {
-  if (!runsListEl) return;
-  if (!runs.length) {
-    runsListEl.innerHTML = `<div class="meta">No recorded runs yet.</div>`;
-    return;
-  }
-  runsListEl.innerHTML = "";
-  runs.forEach(run => {
-    const item = document.createElement("button");
-    item.className = "run-item";
-    if (run.id === selectedRunId) item.classList.add("selected");
-    item.dataset.status = run.status;
-    item.dataset.runId = run.id;
-    item.innerHTML = `
-      <strong>${run.kind} · ${run.status}</strong>
-      <span>${formatRunTime(run.created_at)} · ${run.model}</span>
-      <span>${run.summary || run.id}</span>
-    `;
-    item.addEventListener("click", () => showRunDetail(run.id));
-    runsListEl.appendChild(item);
-  });
-}
-
-async function showRunDetail(runId) {
-  if (!runDetailEl) return;
-  selectedRunId = runId;
-  replayRunBtn.disabled = true;
-  document.querySelectorAll(".run-item").forEach(item => {
-    item.classList.toggle("selected", item.dataset.runId === runId);
-  });
-  runDetailEl.textContent = "Loading run...";
-  try {
-    const [runResp, traceResp] = await Promise.all([
-      fetch(`${API_BASE}/runs/${runId}`),
-      fetch(`${API_BASE}/runs/${runId}/trace`),
-    ]);
-    if (!runResp.ok) throw new Error(`Run HTTP ${runResp.status}`);
-    if (!traceResp.ok) throw new Error(`Trace HTTP ${traceResp.status}`);
-    const run = await runResp.json();
-    const trace = await traceResp.json();
-    const canReplay = getReplayTransfers(run).length > 0;
-    replayRunBtn.disabled = !canReplay || animating;
-    const spans = (trace.spans || []).map(span => ({
-      name: span.name,
-      type: span.attributes?.["ag2.span.type"] || span.attributes?.["gen_ai.operation.name"] || span.kind,
-      duration_ms: span.duration_ms,
-      status: span.status,
-    }));
-    runDetailEl.textContent = JSON.stringify({
-      id: run.id,
-      kind: run.kind,
-      status: run.status,
-      trace_id: run.trace_id,
-      request: run.request,
-      events: run.events,
-      result: run.result,
-      error: run.error,
-      spans,
-    }, null, 2);
-  } catch (err) {
-    runDetailEl.textContent = `Could not load run: ${err.message}`;
-    replayRunBtn.disabled = true;
-  }
-}
-
 function getReplayTransfers(run) {
   return (run.events || [])
     .map(event => event.payload)
@@ -1001,11 +1221,41 @@ function predictionsFromRun(run) {
   return predictionEvent?.outcomes || run.result?.predictions?.well_outcomes || [];
 }
 
+function applyTransferToDeck(deck, transfer) {
+  const nextDeck = deck.map(well => ({ ...well }));
+  const sourceIndex = Number(transfer.source);
+  const targetIndex = Number(transfer.target);
+  const transferVolume = Number(transfer.volume_ul);
+  const source = nextDeck[sourceIndex];
+  const target = nextDeck[targetIndex];
+
+  if (!source || !target || !Number.isFinite(sourceIndex) || !Number.isFinite(targetIndex) || !Number.isFinite(transferVolume)) {
+    return nextDeck;
+  }
+
+  const movedVolume = Math.min(transferVolume, Number(source.volume_ul) || 0);
+  const sourceVolumeBefore = Number(source.volume_ul) || 0;
+  const targetVolumeBefore = Number(target.volume_ul) || 0;
+  const sourceConc = Number(source.concentration_mg_ml ?? 0);
+  const targetConc = Number(target.concentration_mg_ml ?? 0);
+
+  const sourceVolumeAfter = Math.max(0, sourceVolumeBefore - movedVolume);
+  const targetVolumeAfter = targetVolumeBefore + movedVolume;
+  const targetConcAfter = targetVolumeAfter > 0
+    ? ((targetVolumeBefore * targetConc) + (movedVolume * sourceConc)) / targetVolumeAfter
+    : 0;
+
+  source.volume_ul = sourceVolumeAfter;
+  source.concentration_mg_ml = sourceVolumeAfter > 0 ? sourceConc : 0;
+  target.volume_ul = targetVolumeAfter;
+  target.concentration_mg_ml = targetConcAfter;
+
+  return nextDeck;
+}
+
 async function replaySelectedRun() {
   if (!selectedRunId || animating) return;
   let finalStatus = "";
-  replayRunBtn.disabled = true;
-  replayRunBtn.textContent = "Replaying...";
   try {
     const resp = await fetch(`${API_BASE}/runs/${selectedRunId}`);
     if (!resp.ok) throw new Error(`Run HTTP ${resp.status}`);
@@ -1013,11 +1263,18 @@ async function replaySelectedRun() {
     const transfers = getReplayTransfers(run);
     if (!transfers.length) throw new Error("Selected run has no recorded transfer events.");
 
-    const deck = deckFromRun(run);
+    let deck = deckFromRun(run);
     if (deck) {
       sim.load_wells_json(JSON.stringify(deck));
     } else {
       sim.reset();
+      deck = parseState().wells.map(well => ({
+        id: well.id,
+        sample: well.sample,
+        color: well.color,
+        volume_ul: Number(well.volume_ul),
+        concentration_mg_ml: Number(well.concentration_mg_ml ?? 0),
+      }));
     }
 
     _activePredictions = {};
@@ -1042,8 +1299,10 @@ async function replaySelectedRun() {
       sim.set_transfer_ul(vol);
       syncUI();
       statusEl.textContent = transfer.step_reason ? `Replay step: ${transfer.step_reason}` : "Replaying transfer...";
-      await animateTransfer(src, dst, Number(speedEl.value));
-      sim.transfer();
+      await new Promise(resolve => setTimeout(resolve, 120));
+      deck = applyTransferToDeck(deck, transfer);
+      sim.load_wells_json(JSON.stringify(deck));
+      syncUI();
     }
 
     finalStatus = `Replay complete: ${run.id}`;
@@ -1051,8 +1310,6 @@ async function replaySelectedRun() {
     finalStatus = `Replay failed: ${err.message}`;
   } finally {
     animating = false;
-    replayRunBtn.textContent = "Replay";
-    replayRunBtn.disabled = !selectedRunId;
     syncUI();
     if (finalStatus) statusEl.textContent = finalStatus;
   }
@@ -1068,7 +1325,6 @@ function syncUI() {
   volumeValueEl.textContent = `${Number(volumeEl.value).toFixed(0)} uL`;
   transferBtn.disabled = animating;
   resetBtn.disabled = animating;
-  if (replayRunBtn) replayRunBtn.disabled = animating || !selectedRunId || replayRunBtn.disabled;
 }
 
 // ====================================================================
@@ -1265,6 +1521,21 @@ function animateTransfer(sourceIndex, targetIndex, speed = 1) {
 async function main() {
   await init();
   sim = new Simulator();
+  runsVm = createRunsPanelApp();
+  runsVm.mount(runsAppMountEl);
+
+  let leftClusterCollapsed = false;
+  try {
+    leftClusterCollapsed = window.localStorage.getItem("left-cluster-collapsed") === "1";
+  } catch {}
+
+  if (toggleLeftClusterBtn) {
+    setLeftClusterCollapsed(leftClusterCollapsed);
+    toggleLeftClusterBtn.addEventListener("click", () => {
+      const next = !leftClusterEl?.classList.contains("collapsed");
+      setLeftClusterCollapsed(next);
+    });
+  }
 
   sourceEl.addEventListener("change", (e) => {
     sim.set_source(Number(e.target.value));
@@ -1332,16 +1603,12 @@ async function main() {
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
         statusEl.textContent = `Agent run queued: ${data.run_id}`;
-        refreshRuns();
+        scheduleRunsRefresh(0);
       } catch (err) {
         statusEl.textContent = `Could not reach backend: ${err.message}`;
         agentBtn.disabled = false;
         agentBtn.textContent = "🤖 Run Agent";
       }
-      setTimeout(() => {
-        agentBtn.disabled = false;
-        agentBtn.textContent = "🤖 Run Agent";
-      }, 60_000);
     });
   }
 
@@ -1365,16 +1632,12 @@ async function main() {
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
         statusEl.textContent = `Protocol run queued: ${data.run_id}`;
-        refreshRuns();
+        scheduleRunsRefresh(0);
       } catch (err) {
         statusEl.textContent = `Could not reach backend: ${err.message}`;
         protocolBtn.disabled = false;
         protocolBtn.textContent = "🧬 Run Protocol Agent";
       }
-      setTimeout(() => {
-        protocolBtn.disabled = false;
-        protocolBtn.textContent = "🧬 Run Protocol Agent";
-      }, 120_000);
     });
   }
 
@@ -1398,21 +1661,14 @@ async function main() {
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
         statusEl.textContent = `Research protocol run queued: ${data.run_id}`;
-        refreshRuns();
+        scheduleRunsRefresh(0);
       } catch (err) {
         statusEl.textContent = `Could not reach backend: ${err.message}`;
         researchProtocolBtn.disabled = false;
         researchProtocolBtn.textContent = "Research Real Protocol";
       }
-      setTimeout(() => {
-        researchProtocolBtn.disabled = false;
-        researchProtocolBtn.textContent = "Research Real Protocol";
-      }, 150_000);
     });
   }
-
-  refreshRunsBtn?.addEventListener("click", refreshRuns);
-  replayRunBtn?.addEventListener("click", replaySelectedRun);
 
   syncUI();
   refreshRuns();

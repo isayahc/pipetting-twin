@@ -321,6 +321,13 @@ def _apply_researched_deck(plan: ResearchedProtocolPlan) -> list[dict[str, Any]]
     return _plate_state()
 
 
+async def _broadcast_run_update(run_id: str) -> None:
+    run = get_run(run_id)
+    if run is None:
+        return
+    await manager.broadcast({"type": "run_updated", "run": run})
+
+
 @app.post("/run-protocol")
 async def run_protocol(req: RunProtocolRequest):
     """Run the two-agent pipeline: protocol generation + outcome prediction, then animate."""
@@ -338,6 +345,7 @@ async def _run_protocol_task(req: RunProtocolRequest, run_id: str) -> None:
 
     with run_span(run_id, "protocol", req.model) as trace_id:
         update_run(run_id, status="running", started_at=_now_iso(), trace_id=trace_id)
+        await _broadcast_run_update(run_id)
         await manager.broadcast({"type": "run_started", "run_id": run_id, "kind": "protocol"})
         append_event(run_id, "run_started", {"kind": "protocol", "trace_id": trace_id})
 
@@ -361,6 +369,7 @@ async def _run_protocol_task(req: RunProtocolRequest, run_id: str) -> None:
         except Exception as exc:
             error = str(exc)
             finish_run(run_id, "failed", error=error)
+            await _broadcast_run_update(run_id)
             append_event(run_id, "agent_error", {"error": error})
             await manager.broadcast({"type": "agent_error", "run_id": run_id, "error": error})
             return
@@ -418,6 +427,7 @@ async def _run_protocol_task(req: RunProtocolRequest, run_id: str) -> None:
                 "assessment": result.predictions.overall_assessment,
             },
         )
+        await _broadcast_run_update(run_id)
         await manager.broadcast({
             "type": "protocol_done",
             "run_id": run_id,
@@ -444,12 +454,14 @@ async def _run_researched_protocol_task(req: RunResearchedProtocolRequest, run_i
 
     with run_span(run_id, "researched_protocol", req.model) as trace_id:
         update_run(run_id, status="running", started_at=_now_iso(), trace_id=trace_id)
+        await _broadcast_run_update(run_id)
         await manager.broadcast({"type": "run_started", "run_id": run_id, "kind": "researched_protocol"})
         append_event(run_id, "run_started", {"kind": "researched_protocol", "trace_id": trace_id})
 
         if not os.getenv("TAVILY_API_KEY"):
             error = "TAVILY_API_KEY is required for evidence-backed protocol generation."
             finish_run(run_id, "failed", error=error)
+            await _broadcast_run_update(run_id)
             append_event(run_id, "agent_error", {"error": error})
             await manager.broadcast({"type": "agent_error", "run_id": run_id, "error": error})
             return
@@ -468,6 +480,7 @@ async def _run_researched_protocol_task(req: RunResearchedProtocolRequest, run_i
         except Exception as exc:
             error = str(exc)
             finish_run(run_id, "failed", error=error)
+            await _broadcast_run_update(run_id)
             append_event(run_id, "agent_error", {"error": error})
             await manager.broadcast({"type": "agent_error", "run_id": run_id, "error": error})
             return
@@ -557,6 +570,7 @@ async def _run_researched_protocol_task(req: RunResearchedProtocolRequest, run_i
                 "assessment": plan.predictions.overall_assessment,
             },
         )
+        await _broadcast_run_update(run_id)
         await manager.broadcast(done_payload)
 
 
@@ -578,6 +592,7 @@ async def _run_agent_task(req: RunAgentRequest, run_id: str) -> None:
 
     with run_span(run_id, "feedback", req.model) as trace_id:
         update_run(run_id, status="running", started_at=_now_iso(), trace_id=trace_id)
+        await _broadcast_run_update(run_id)
         await manager.broadcast({"type": "run_started", "run_id": run_id, "kind": "feedback"})
         append_event(run_id, "run_started", {"kind": "feedback", "trace_id": trace_id})
 
@@ -605,6 +620,7 @@ async def _run_agent_task(req: RunAgentRequest, run_id: str) -> None:
             result = {"report": report}
             append_event(run_id, "agent_done", result)
             finish_run(run_id, "completed", result=result)
+            await _broadcast_run_update(run_id)
             await manager.broadcast({
                 "type": "agent_done",
                 "run_id": run_id,
@@ -614,6 +630,7 @@ async def _run_agent_task(req: RunAgentRequest, run_id: str) -> None:
             error = str(exc)
             append_event(run_id, "agent_error", {"error": error})
             finish_run(run_id, "failed", error=error)
+            await _broadcast_run_update(run_id)
             await manager.broadcast({"type": "agent_error", "run_id": run_id, "error": error})
 
 
