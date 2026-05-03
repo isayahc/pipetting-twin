@@ -61,7 +61,7 @@ class ProtocolCost(BaseModel):
     estimate: str
     currency: str
     notes: str
-    line_items: list[str] = Field(default_factory=list)
+    line_items: list[str]
 
 
 class ProtocolTimeline(BaseModel):
@@ -265,4 +265,3 @@ def normalize_deck(deck: list[DeckWell]) -> list[DeckWell]:
             )
         )
     return normalized
-

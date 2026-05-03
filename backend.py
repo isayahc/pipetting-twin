@@ -447,6 +447,13 @@ async def _run_researched_protocol_task(req: RunResearchedProtocolRequest, run_i
         await manager.broadcast({"type": "run_started", "run_id": run_id, "kind": "researched_protocol"})
         append_event(run_id, "run_started", {"kind": "researched_protocol", "trace_id": trace_id})
 
+        if not os.getenv("TAVILY_API_KEY"):
+            error = "TAVILY_API_KEY is required for evidence-backed protocol generation."
+            finish_run(run_id, "failed", error=error)
+            append_event(run_id, "agent_error", {"error": error})
+            await manager.broadcast({"type": "agent_error", "run_id": run_id, "error": error})
+            return
+
         api_key = req.api_key or os.getenv("OPENAI_API_KEY")
         agent = build_researched_protocol_agent(model=req.model, api_key=api_key)
         prompt = (
@@ -456,7 +463,7 @@ async def _run_researched_protocol_task(req: RunResearchedProtocolRequest, run_i
         )
 
         try:
-            reply = await agent.ask(prompt)
+            reply = await asyncio.wait_for(agent.ask(prompt), timeout=120)
             plan: ResearchedProtocolPlan = await reply.content()
         except Exception as exc:
             error = str(exc)
