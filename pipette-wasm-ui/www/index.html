@@ -58,7 +58,10 @@
       <section class="panel runs-panel">
         <div class="section-head">
           <h2>Run History</h2>
-          <button id="refresh-runs-btn" class="secondary small">Refresh</button>
+          <div class="runs-actions">
+            <button id="replay-run-btn" class="secondary small" disabled>Replay</button>
+            <button id="refresh-runs-btn" class="secondary small">Refresh</button>
+          </div>
         </div>
         <div id="runs-list" class="runs-list"></div>
         <pre id="run-detail" class="run-detail"></pre>

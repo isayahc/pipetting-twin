@@ -15,6 +15,7 @@ const agentBtn = document.getElementById("agent-btn");
 const protocolBtn = document.getElementById("protocol-btn");
 const researchProtocolBtn = document.getElementById("research-protocol-btn");
 const refreshRunsBtn = document.getElementById("refresh-runs-btn");
+const replayRunBtn = document.getElementById("replay-run-btn");
 const runsListEl = document.getElementById("runs-list");
 const runDetailEl = document.getElementById("run-detail");
 
@@ -25,6 +26,7 @@ const API_BASE = "http://localhost:8001";
 let sim;
 let animating = false;
 let lastAnimation = null;
+let selectedRunId = null;
 // Keyed by well_id (e.g. "A2"), holds WellOutcome from prediction agent
 let _activePredictions = {};
 
@@ -903,7 +905,9 @@ function renderRuns(runs) {
   runs.forEach(run => {
     const item = document.createElement("button");
     item.className = "run-item";
+    if (run.id === selectedRunId) item.classList.add("selected");
     item.dataset.status = run.status;
+    item.dataset.runId = run.id;
     item.innerHTML = `
       <strong>${run.kind} · ${run.status}</strong>
       <span>${formatRunTime(run.created_at)} · ${run.model}</span>
@@ -916,6 +920,11 @@ function renderRuns(runs) {
 
 async function showRunDetail(runId) {
   if (!runDetailEl) return;
+  selectedRunId = runId;
+  replayRunBtn.disabled = true;
+  document.querySelectorAll(".run-item").forEach(item => {
+    item.classList.toggle("selected", item.dataset.runId === runId);
+  });
   runDetailEl.textContent = "Loading run...";
   try {
     const [runResp, traceResp] = await Promise.all([
@@ -926,6 +935,8 @@ async function showRunDetail(runId) {
     if (!traceResp.ok) throw new Error(`Trace HTTP ${traceResp.status}`);
     const run = await runResp.json();
     const trace = await traceResp.json();
+    const canReplay = getReplayTransfers(run).length > 0;
+    replayRunBtn.disabled = !canReplay || animating;
     const spans = (trace.spans || []).map(span => ({
       name: span.name,
       type: span.attributes?.["ag2.span.type"] || span.attributes?.["gen_ai.operation.name"] || span.kind,
@@ -945,6 +956,105 @@ async function showRunDetail(runId) {
     }, null, 2);
   } catch (err) {
     runDetailEl.textContent = `Could not load run: ${err.message}`;
+    replayRunBtn.disabled = true;
+  }
+}
+
+function getReplayTransfers(run) {
+  return (run.events || [])
+    .map(event => event.payload)
+    .filter(payload => payload?.type === "transfer");
+}
+
+function deckFromRun(run) {
+  const plateConfig = (run.events || [])
+    .map(event => event.payload)
+    .find(payload => payload?.type === "plate_config" && Array.isArray(payload.wells));
+  if (plateConfig) {
+    return plateConfig.wells.map(well => ({
+      id: well.id,
+      sample: well.sample,
+      color: well.color,
+      volume_ul: Number(well.volume_ul),
+      concentration_mg_ml: Number(well.concentration_mg_ml ?? 0),
+    }));
+  }
+
+  const deck = run.result?.deck;
+  if (Array.isArray(deck)) {
+    return deck.map(well => ({
+      id: well.well_id,
+      sample: well.sample,
+      color: well.color_hex,
+      volume_ul: Number(well.volume_ul),
+      concentration_mg_ml: Number(well.concentration_mg_ml ?? 0),
+    }));
+  }
+
+  return null;
+}
+
+function predictionsFromRun(run) {
+  const predictionEvent = (run.events || [])
+    .map(event => event.payload)
+    .find(payload => payload?.type === "predictions" && Array.isArray(payload.outcomes));
+  return predictionEvent?.outcomes || run.result?.predictions?.well_outcomes || [];
+}
+
+async function replaySelectedRun() {
+  if (!selectedRunId || animating) return;
+  let finalStatus = "";
+  replayRunBtn.disabled = true;
+  replayRunBtn.textContent = "Replaying...";
+  try {
+    const resp = await fetch(`${API_BASE}/runs/${selectedRunId}`);
+    if (!resp.ok) throw new Error(`Run HTTP ${resp.status}`);
+    const run = await resp.json();
+    const transfers = getReplayTransfers(run);
+    if (!transfers.length) throw new Error("Selected run has no recorded transfer events.");
+
+    const deck = deckFromRun(run);
+    if (deck) {
+      sim.load_wells_json(JSON.stringify(deck));
+    } else {
+      sim.reset();
+    }
+
+    _activePredictions = {};
+    predictionsFromRun(run).forEach(outcome => {
+      _activePredictions[outcome.well_id] = outcome;
+    });
+
+    volumeEl.value = "20";
+    speedEl.value = "1";
+    lastAnimation = null;
+    animating = true;
+    syncUI();
+    statusEl.textContent = `Replaying ${run.kind} run ${run.id}...`;
+
+    for (const transfer of transfers) {
+      const src = Number(transfer.source);
+      const dst = Number(transfer.target);
+      const vol = Number(transfer.volume_ul);
+      if (!Number.isFinite(src) || !Number.isFinite(dst) || !Number.isFinite(vol)) continue;
+      sim.set_source(src);
+      sim.set_target(dst);
+      sim.set_transfer_ul(vol);
+      syncUI();
+      statusEl.textContent = transfer.step_reason ? `Replay step: ${transfer.step_reason}` : "Replaying transfer...";
+      await animateTransfer(src, dst, Number(speedEl.value));
+      sim.transfer();
+    }
+
+    finalStatus = `Replay complete: ${run.id}`;
+  } catch (err) {
+    finalStatus = `Replay failed: ${err.message}`;
+  } finally {
+    animating = false;
+    replayRunBtn.textContent = "Replay";
+    replayRunBtn.disabled = !selectedRunId;
+    syncUI();
+    if (finalStatus) statusEl.textContent = finalStatus;
   }
 }
 
@@ -958,6 +1068,7 @@ function syncUI() {
   volumeValueEl.textContent = `${Number(volumeEl.value).toFixed(0)} uL`;
   transferBtn.disabled = animating;
   resetBtn.disabled = animating;
+  if (replayRunBtn) replayRunBtn.disabled = animating || !selectedRunId || replayRunBtn.disabled;
 }
 
 // ====================================================================
@@ -1301,6 +1412,7 @@ async function main() {
   }
 
   refreshRunsBtn?.addEventListener("click", refreshRuns);
+  replayRunBtn?.addEventListener("click", replaySelectedRun);
 
   syncUI();
   refreshRuns();

@@ -50,6 +50,11 @@ body {
 
 .runs-panel {
   grid-area: runs;
+  display: flex;
+  flex-direction: column;
+  max-height: 620px;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .panel {
@@ -171,11 +176,21 @@ button:hover {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 10px;
+  flex: 0 0 auto;
+}
+
+.runs-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .runs-list {
   display: grid;
   gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+  flex: 0 0 auto;
 }
 
 .run-item {
@@ -214,8 +229,15 @@ button:hover {
   border-left: 4px solid #5b4de0;
 }
 
+.run-item.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .run-detail {
-  max-height: 260px;
+  min-height: 150px;
+  max-height: none;
+  flex: 1 1 auto;
   overflow: auto;
   margin: 10px 0 0;
   padding: 10px;
