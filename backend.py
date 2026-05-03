@@ -28,6 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from lab_feedback.instruments import LiquidHandler, PlateReader
+from lab_feedback.researched_protocol import ResearchedProtocolPlan, normalize_deck
 from lab_feedback.run_records import append_event, create_run, finish_run, get_run, get_trace, list_runs, update_run
 from lab_feedback.telemetry import agent_telemetry, run_span
 
@@ -54,6 +55,10 @@ WELL_COLORS = [
 
 # Track live volumes so /status can report them
 _well_volumes: list[float] = [200.0] * 12
+_well_samples: list[str] = list(SAMPLE_NAMES)
+_well_colors: list[str] = list(WELL_COLORS)
+_well_concentrations: list[float] = [0.0] * 12
+_well_roles: list[str] = ["source", "source", "source", "control", "destination", "destination"] * 2
 
 
 def _well_id(index: int) -> str:
@@ -275,6 +280,47 @@ class RunProtocolRequest(BaseModel):
     api_key: str | None = None
 
 
+class RunResearchedProtocolRequest(BaseModel):
+    goal: str = "Generate an enzyme kinetics assay protocol for a colorimetric plate reader and animate the core liquid handling steps."
+    model: str = "gpt-4o-mini"
+    api_key: str | None = None
+
+
+def _plate_desc() -> str:
+    return "\n".join(
+        f"  {_well_id(i)} (index {i}): {_well_samples[i]}, "
+        f"{_well_volumes[i]:.1f} uL, {_well_concentrations[i]:.3f} mg/mL, "
+        f"role {_well_roles[i]}, color {_well_colors[i]}"
+        for i in range(12)
+    )
+
+
+def _plate_state() -> list[dict[str, Any]]:
+    return [
+        {
+            "index": i,
+            "id": _well_id(i),
+            "sample": _well_samples[i],
+            "color": _well_colors[i],
+            "volume_ul": _well_volumes[i],
+            "concentration_mg_ml": _well_concentrations[i],
+            "role": _well_roles[i],
+        }
+        for i in range(12)
+    ]
+
+
+def _apply_researched_deck(plan: ResearchedProtocolPlan) -> list[dict[str, Any]]:
+    global _well_samples, _well_colors, _well_volumes, _well_concentrations, _well_roles
+    deck = normalize_deck(plan.deck)
+    _well_samples = [well.sample for well in deck]
+    _well_colors = [well.color_hex for well in deck]
+    _well_volumes = [round(well.volume_ul, 2) for well in deck]
+    _well_concentrations = [round(well.concentration_mg_ml, 6) for well in deck]
+    _well_roles = [well.role for well in deck]
+    return _plate_state()
+
+
 @app.post("/run-protocol")
 async def run_protocol(req: RunProtocolRequest):
     """Run the two-agent pipeline: protocol generation + outcome prediction, then animate."""
@@ -296,11 +342,7 @@ async def _run_protocol_task(req: RunProtocolRequest, run_id: str) -> None:
         append_event(run_id, "run_started", {"kind": "protocol", "trace_id": trace_id})
 
         # Build plate state description for the agents
-        plate_desc = "\n".join(
-            f"  {_well_id(i)} (index {i}): {SAMPLE_NAMES[i]}, "
-            f"{_well_volumes[i]:.1f} µL, color {WELL_COLORS[i]}"
-            for i in range(12)
-        )
+        plate_desc = _plate_desc()
 
         api_key = req.api_key or os.getenv("OPENAI_API_KEY")
         coordinator = build_pipeline(model=req.model, api_key=api_key)
@@ -385,6 +427,132 @@ async def _run_protocol_task(req: RunProtocolRequest, run_id: str) -> None:
         })
 
 
+@app.post("/run-researched-protocol")
+async def run_researched_protocol(req: RunResearchedProtocolRequest):
+    """Search protocol sources, generate a real deck/protocol, then animate it."""
+    record = create_run(
+        "researched_protocol",
+        req.model,
+        req.model_dump(exclude={"api_key"}),
+    )
+    asyncio.create_task(_run_researched_protocol_task(req, record["id"]))
+    return {"status": "started", "run_id": record["id"], "goal": req.goal}
+
+
+async def _run_researched_protocol_task(req: RunResearchedProtocolRequest, run_id: str) -> None:
+    from lab_feedback.researched_protocol import build_researched_protocol_agent
+
+    with run_span(run_id, "researched_protocol", req.model) as trace_id:
+        update_run(run_id, status="running", started_at=_now_iso(), trace_id=trace_id)
+        await manager.broadcast({"type": "run_started", "run_id": run_id, "kind": "researched_protocol"})
+        append_event(run_id, "run_started", {"kind": "researched_protocol", "trace_id": trace_id})
+
+        api_key = req.api_key or os.getenv("OPENAI_API_KEY")
+        agent = build_researched_protocol_agent(model=req.model, api_key=api_key)
+        prompt = (
+            f"Goal: {req.goal}\n\n"
+            "Generate a real, evidence-backed protocol and a matching 12-well "
+            "digital-twin deck. Then provide robot transfer steps to animate."
+        )
+
+        try:
+            reply = await agent.ask(prompt)
+            plan: ResearchedProtocolPlan = await reply.content()
+        except Exception as exc:
+            error = str(exc)
+            finish_run(run_id, "failed", error=error)
+            append_event(run_id, "agent_error", {"error": error})
+            await manager.broadcast({"type": "agent_error", "run_id": run_id, "error": error})
+            return
+
+        plate = _apply_researched_deck(plan)
+        deck_payload = {
+            "type": "plate_config",
+            "run_id": run_id,
+            "wells": plate,
+            "title": plan.scientific_protocol.title,
+            "abstract": plan.scientific_protocol.abstract,
+            "references": plan.scientific_protocol.references,
+            "limitations": plan.limitations,
+        }
+        append_event(run_id, "plate_config", deck_payload)
+        await manager.broadcast(deck_payload)
+        await asyncio.sleep(1.0)
+
+        evidence_payload = {
+            "type": "research_evidence",
+            "run_id": run_id,
+            "evidence": [item.model_dump() for item in plan.evidence],
+        }
+        append_event(run_id, "research_evidence", evidence_payload)
+        await manager.broadcast(evidence_payload)
+
+        predictions_payload = {
+            "type": "predictions",
+            "run_id": run_id,
+            "outcomes": [o.model_dump() for o in plan.predictions.well_outcomes],
+            "assessment": plan.predictions.overall_assessment,
+        }
+        append_event(run_id, "predictions", predictions_payload)
+        await manager.broadcast(predictions_payload)
+        await asyncio.sleep(2.0)
+
+        well_index = {wid: i for i, wid in enumerate(_well_id(i) for i in range(12))}
+        executed_steps = 0
+        for step in plan.robot_protocol.steps:
+            src = well_index.get(step.source_id)
+            dst = well_index.get(step.target_id)
+            if src is None or dst is None:
+                continue
+            vol = min(step.volume_ul, _well_volumes[src], 260.0)
+            if vol <= 0:
+                continue
+            source_conc = _well_concentrations[src]
+            target_conc = _well_concentrations[dst]
+            target_before = _well_volumes[dst]
+            _well_volumes[src] = round(_well_volumes[src] - vol, 2)
+            _well_volumes[dst] = round(min(260.0, _well_volumes[dst] + vol), 2)
+            if _well_volumes[dst] > 0:
+                target_mass = target_conc * target_before
+                source_mass = source_conc * vol
+                _well_concentrations[dst] = round((target_mass + source_mass) / _well_volumes[dst], 6)
+            event = {
+                "type": "transfer",
+                "run_id": run_id,
+                "source": src,
+                "target": dst,
+                "volume_ul": vol,
+                "step_reason": step.reason,
+            }
+            append_event(run_id, "transfer", event)
+            await manager.broadcast(event)
+            executed_steps += 1
+            await asyncio.sleep(3.2)
+
+        done_payload = {
+            "type": "protocol_done",
+            "run_id": run_id,
+            "goal": plan.robot_protocol.goal,
+            "assessment": plan.predictions.overall_assessment,
+            "steps": executed_steps,
+        }
+        append_event(run_id, "protocol_done", done_payload)
+        finish_run(
+            run_id,
+            "completed",
+            result={
+                "scientific_protocol": plan.scientific_protocol.model_dump(),
+                "deck": [well.model_dump() for well in normalize_deck(plan.deck)],
+                "protocol": plan.robot_protocol.model_dump(),
+                "predictions": plan.predictions.model_dump(),
+                "evidence": [item.model_dump() for item in plan.evidence],
+                "limitations": plan.limitations,
+                "assessment": plan.predictions.overall_assessment,
+            },
+        )
+        await manager.broadcast(done_payload)
+
+
 @app.post("/run-agent")
 async def run_agent(req: RunAgentRequest):
     """Start an agent experiment run (non-blocking — returns immediately)."""
@@ -462,8 +630,12 @@ async def manual_transfer(req: TransferRequest):
 
 @app.post("/reset")
 async def reset_plate():
-    global _well_volumes, plate_reader, liquid_handler
+    global _well_volumes, _well_samples, _well_colors, _well_concentrations, _well_roles, plate_reader, liquid_handler
     _well_volumes = [200.0] * 12
+    _well_samples = list(SAMPLE_NAMES)
+    _well_colors = list(WELL_COLORS)
+    _well_concentrations = [0.0] * 12
+    _well_roles = ["source", "source", "source", "control", "destination", "destination"] * 2
     plate_reader = PlateReader(noise_level=0.02, seed=42)
     liquid_handler = LiquidHandler()
     await manager.broadcast({"type": "reset"})
@@ -473,16 +645,7 @@ async def reset_plate():
 @app.get("/status")
 async def status():
     return {
-        "wells": [
-            {
-                "index": i,
-                "id": _well_id(i),
-                "sample": SAMPLE_NAMES[i],
-                "color": WELL_COLORS[i],
-                "volume_ul": _well_volumes[i],
-            }
-            for i in range(12)
-        ],
+        "wells": _plate_state(),
         "experiment_cycles": len(plate_reader.history),
     }
 

@@ -1,5 +1,6 @@
 ag2[openai,tracing]
 python-dotenv
 fastapi
+httpx
 uvicorn[standard]
 websockets

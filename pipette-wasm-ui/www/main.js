@@ -13,6 +13,7 @@ const topdownCanvas = document.getElementById("topdown-canvas");
 const isometricCanvas = document.getElementById("isometric-canvas");
 const agentBtn = document.getElementById("agent-btn");
 const protocolBtn = document.getElementById("protocol-btn");
+const researchProtocolBtn = document.getElementById("research-protocol-btn");
 const refreshRunsBtn = document.getElementById("refresh-runs-btn");
 const runsListEl = document.getElementById("runs-list");
 const runDetailEl = document.getElementById("run-detail");
@@ -49,6 +50,25 @@ function connectAgentWS() {
     if (msg.type === "run_started") {
       statusEl.textContent = `${msg.kind} run started: ${msg.run_id}`;
       refreshRuns();
+    } else if (msg.type === "plate_config") {
+      const wells = msg.wells.map(well => ({
+        id: well.id,
+        sample: well.sample,
+        color: well.color,
+        volume_ul: Number(well.volume_ul),
+        concentration_mg_ml: Number(well.concentration_mg_ml ?? 0),
+      }));
+      sim.load_wells_json(JSON.stringify(wells));
+      volumeEl.value = "20";
+      speedEl.value = "1";
+      lastAnimation = null;
+      statusEl.innerHTML =
+        `<strong>${msg.title}</strong><br>` +
+        `<span>${msg.abstract}</span>`;
+      syncUI();
+    } else if (msg.type === "research_evidence") {
+      const count = Array.isArray(msg.evidence) ? msg.evidence.length : 0;
+      statusEl.textContent = `Loaded ${count} protocol evidence source${count === 1 ? "" : "s"}.`;
     } else if (msg.type === "transfer") {
       _wsCommandQueue = _wsCommandQueue.then(async () => {
         if (animating) await _waitForIdle();
@@ -84,6 +104,7 @@ function connectAgentWS() {
         `<em>${msg.assessment}</em>`;
       if (agentBtn) { agentBtn.disabled = false; agentBtn.textContent = "🤖 Run Agent"; }
       if (protocolBtn) { protocolBtn.disabled = false; protocolBtn.textContent = "🧬 Run Protocol Agent"; }
+      if (researchProtocolBtn) { researchProtocolBtn.disabled = false; researchProtocolBtn.textContent = "Research Real Protocol"; }
       refreshRuns();
     } else if (msg.type === "reset") {
       _activePredictions = {};
@@ -99,11 +120,13 @@ function connectAgentWS() {
     } else if (msg.type === "agent_done") {
       statusEl.textContent = `Agent finished. ${msg.report?.slice(0, 120) ?? ""}…`;
       if (agentBtn) { agentBtn.disabled = false; agentBtn.textContent = "🤖 Run Agent"; }
+      if (researchProtocolBtn) { researchProtocolBtn.disabled = false; researchProtocolBtn.textContent = "Research Real Protocol"; }
       refreshRuns();
     } else if (msg.type === "agent_error") {
       statusEl.textContent = `Agent error: ${msg.error}`;
       if (agentBtn) { agentBtn.disabled = false; agentBtn.textContent = "🤖 Run Agent"; }
       if (protocolBtn) { protocolBtn.disabled = false; protocolBtn.textContent = "🧬 Run Protocol Agent"; }
+      if (researchProtocolBtn) { researchProtocolBtn.disabled = false; researchProtocolBtn.textContent = "Research Real Protocol"; }
       refreshRuns();
     }
   });
@@ -1241,6 +1264,39 @@ async function main() {
         protocolBtn.disabled = false;
         protocolBtn.textContent = "🧬 Run Protocol Agent";
       }, 120_000);
+    });
+  }
+
+  if (researchProtocolBtn) {
+    researchProtocolBtn.addEventListener("click", async () => {
+      if (researchProtocolBtn.disabled) return;
+      const goal = prompt(
+        "What real protocol should the twin research and animate?",
+        "Generate a Bradford protein assay protocol and animate standard/sample preparation in the 12-well deck."
+      );
+      if (!goal) return;
+      researchProtocolBtn.disabled = true;
+      researchProtocolBtn.textContent = "Researching…";
+      statusEl.textContent = "Searching protocol sources and building a real deck...";
+      try {
+        const resp = await fetch(`${API_BASE}/run-researched-protocol`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ goal, model: "gpt-4o-mini" }),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        statusEl.textContent = `Research protocol run queued: ${data.run_id}`;
+        refreshRuns();
+      } catch (err) {
+        statusEl.textContent = `Could not reach backend: ${err.message}`;
+        researchProtocolBtn.disabled = false;
+        researchProtocolBtn.textContent = "Research Real Protocol";
+      }
+      setTimeout(() => {
+        researchProtocolBtn.disabled = false;
+        researchProtocolBtn.textContent = "Research Real Protocol";
+      }, 150_000);
     });
   }
 

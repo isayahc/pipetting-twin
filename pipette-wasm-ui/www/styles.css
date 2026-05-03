@@ -138,8 +138,16 @@ button.protocol {
   letter-spacing: 0.02em;
 }
 
+button.research {
+  width: 100%;
+  background: linear-gradient(135deg, #234a6f, #2f8b8d);
+  color: #fff;
+  font-size: 1rem;
+}
+
 button.agent:disabled,
-button.protocol:disabled {
+button.protocol:disabled,
+button.research:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }

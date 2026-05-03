@@ -158,6 +158,20 @@ impl Simulator {
         self.state.status = "Simulator reset to demo state.".to_string();
     }
 
+    pub fn load_wells_json(&mut self, wells_json: String) -> Result<(), JsValue> {
+        let wells: Vec<Well> = serde_json::from_str(&wells_json)
+            .map_err(|err| JsValue::from_str(&format!("Invalid well JSON: {}", err)))?;
+        if wells.len() != 12 {
+            return Err(JsValue::from_str("A deck must contain exactly 12 wells."));
+        }
+        self.state.wells = wells;
+        self.state.source = None;
+        self.state.target = None;
+        self.state.transfer_ul = 20.0;
+        self.state.status = "Loaded researched protocol deck.".to_string();
+        Ok(())
+    }
+
     pub fn set_source(&mut self, index: usize) -> Result<(), JsValue> {
         if index >= self.state.wells.len() {
             return Err(JsValue::from_str("Invalid source well index."));
