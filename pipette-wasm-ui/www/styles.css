@@ -24,15 +24,15 @@ body {
 }
 
 .layout {
-  max-width: 1100px;
+  max-width: 1440px;
   margin: 0 auto;
   padding: 24px;
   display: grid;
-  grid-template-columns: minmax(280px, 340px) 1fr;
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
   grid-template-areas:
-    "control plate"
-    "runs plate"
-    "viz viz";
+    "control viz"
+    "runs viz"
+    "plate plate";
   gap: 18px;
 }
 
@@ -46,6 +46,7 @@ body {
 
 .viz-panel {
   grid-area: viz;
+  min-height: 720px;
 }
 
 .runs-panel {
@@ -252,7 +253,7 @@ button:hover {
 
 .viz-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(260px, 1fr));
+  grid-template-columns: 1fr;
   gap: 12px;
 }
 
@@ -260,11 +261,11 @@ button:hover {
   background: #fff;
   border: 1px solid #d8ccb0;
   border-radius: 12px;
-  padding: 10px;
+  padding: 12px;
 }
 
 .viz-card h3 {
-  margin: 4px 0 10px;
+  margin: 2px 0 10px;
   font-size: 0.95rem;
   letter-spacing: 0.02em;
   color: #44566e;
@@ -278,10 +279,30 @@ canvas {
   background: linear-gradient(180deg, #f8fbff, #eef2f8);
 }
 
+.viz-card canvas {
+  display: block;
+}
+
 .plate-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(140px, 1fr));
+  grid-template-columns: repeat(6, minmax(120px, 1fr));
   gap: 10px;
+}
+
+@media (min-width: 1200px) {
+  .viz-grid {
+    grid-template-columns: repeat(2, minmax(360px, 1fr));
+  }
+
+  .viz-panel {
+    min-height: 0;
+  }
+}
+
+@media (min-width: 1500px) {
+  .layout {
+    max-width: 1580px;
+  }
 }
 
 .well-card {
@@ -330,10 +351,14 @@ canvas {
   .layout {
     grid-template-columns: 1fr;
     grid-template-areas:
+      "viz"
       "control"
-      "plate"
       "runs"
-      "viz";
+      "plate";
+  }
+
+  .viz-panel {
+    min-height: 0;
   }
 
   .plate-grid {
